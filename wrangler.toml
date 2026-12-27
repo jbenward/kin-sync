@@ -1,0 +1,10 @@
+name = "kin-sync"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+[[d1_databases]]
+binding = "DB"
+database_name = "kin-sync"
+database_id = "3daef782-b3c0-4e34-96c5-e7eb3f9970fd"
+[triggers]
+crons = ["17 4 * * *"]
+# secrets to set: ADMIN_KEY (dashboard), SALT (hashing for counts)
