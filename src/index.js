@@ -1,6 +1,6 @@
 // kin-sync: stores encrypted blobs for Kindroid apps. It never holds a key that can read them.
 const TTL = 7 * 86400, MAX = 64 * 1024, MAX_ITEMS = 200;
-const CORS = { "access-control-allow-origin": "*", "access-control-allow-headers": "content-type,x-app,x-kin,x-src,authorization", "access-control-allow-methods": "GET,PUT,DELETE,OPTIONS" };
+const CORS = { "access-control-allow-origin": "*", "access-control-allow-headers": "content-type,x-app,x-kin,x-src,x-ver,authorization", "access-control-allow-methods": "GET,PUT,DELETE,OPTIONS" };
 const J = (o, s = 200) => new Response(JSON.stringify(o), { status: s, headers: { "content-type": "application/json", ...CORS } });
 const hex = (b) => [...new Uint8Array(b)].map((x) => x.toString(16).padStart(2, "0")).join("");
 const sha = async (s) => hex(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s)));
@@ -16,6 +16,15 @@ async function count(env, req, box, app, kin) {
   const who = await sha(env.SALT + ":w:" + box);
   const k = await sha(env.SALT + ":k:" + (kin || "-"));
   await env.DB.prepare("INSERT OR IGNORE INTO seen VALUES (?,?,?,?)").bind(day(), app, who, k).run();
+  // New vs returning: the first day a (hashed) person was seen. App versions: one row per person per app per day.
+  await env.DB.prepare("INSERT OR IGNORE INTO people (who, first) VALUES (?,?)").bind(who, day()).run();
+  const ver = (req.headers.get("x-ver") || "").slice(0, 16);
+  if (/^[0-9a-z.+-]{1,16}$/i.test(ver)) await env.DB.prepare("INSERT OR IGNORE INTO verseen (day,app,ver,who) VALUES (?,?,?,?)").bind(day(), app, ver, who).run();
+}
+// Failed syncs the server can see: rejected requests (too big, box full, bad request) and decrypt failures the app reports.
+async function fail(env, app, code) {
+  if (!app || !/^[a-z0-9-]{1,32}$/.test(app)) return;
+  await env.DB.prepare("INSERT INTO errs (hour,app,code,n) VALUES (?,?,?,1) ON CONFLICT(hour,app,code) DO UPDATE SET n=n+1").bind(new Date().toISOString().slice(0, 13), app, code).run();
 }
 
 const PAGE = `<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>kin-sync</title>
@@ -56,12 +65,35 @@ const byHr=Array.from({length:24},(_,i)=>({label:i+":00",vals:[0,0],tick:i%3==0?
 for(const hh in hrs){const l=local(hh);byHr[l.hr].vals[0]+=hrs[hh][0];byHr[l.hr].vals[1]+=hrs[hh][1]}
 h+=bars("Busiest hours of the day, last 14 days (New York time)","Requests added up by hour of the day. Look at the blue part for when people are really active.",byHr,720,S);
 h+=lines("People and Kins per day, last 30 days","Everyone with sync on who used an app that day.",j.dailyAll,720);
+const fr={};for(const x of j.fresh)fr[x.day]=x.n;
+h+=bars("New and returning people, last 30 days","A person is one sync key. New = first time the server has seen that key. Counts start from the day this feature went live.",j.dailyAll.map((d,i)=>({label:d.day,vals:[Math.min(d.people,fr[d.day]||0),Math.max(0,d.people-(fr[d.day]||0))],tick:i%7==0?d.day.slice(5):""})),720,[{name:"new",color:K},{name:"returning",color:P}]);
+h+="<h2>How many apps each person uses, last 30 days</h2><table><tr><th>Apps connected</th><th>People</th></tr>"+(j.napps.length?j.napps.map(x=>"<tr><td>"+x.n+"</td><td>"+x.people+"</td></tr>").join(""):"<tr><td>none yet</td><td>0</td></tr>")+"</table>";
+h+="<h2>App versions in use, last 7 days</h2><table><tr><th>App</th><th>Version</th><th>People</th></tr>"+(j.vers.length?j.vers.map(x=>"<tr><td>"+esc(x.app)+"</td><td>"+esc(x.ver)+"</td><td>"+x.people+"</td></tr>").join(""):"<tr><td colspan=3>none yet</td></tr>")+"</table>";
+const NAMES={"decrypt":"could not unscramble (another key or damaged)","400":"bad request","413":"too big","429":"box full"},ft={};
+for(const x of j.errs){const kk=x.app+"|"+x.code;ft[kk]=(ft[kk]||0)+x.n}
+h+="<h2>Failed syncs the server saw, last 30 days</h2><table><tr><th>App</th><th>What</th><th>Times</th></tr>"+(Object.keys(ft).length?Object.keys(ft).map(kk=>{const[a,c]=kk.split("|");return "<tr><td>"+esc(a)+"</td><td>"+esc(NAMES[c]||c)+"</td><td>"+ft[kk]+"</td></tr>"}).join(""):"<tr><td colspan=3>none</td></tr>")+"</table><div class=m>Syncs that never reach the server (no connection) can't be counted here.</div>";
 $("o").innerHTML=h+'<p class=m>Only people with sync switched on are counted. Names and contents are not visible here.</p>'}
 $("b").onclick=go;
 </script>`;
 
 export default {
   async fetch(req, env) {
+    const res = await handle(req, env);
+    const p = new URL(req.url).pathname.split("/").filter(Boolean);
+    if (res.status >= 400 && p[0] === "v1" && p[1] !== "report" && req.method !== "OPTIONS") { try { await fail(env, req.headers.get("x-app"), String(res.status)); } catch {} }
+    return res;
+  },
+  async scheduled(_e, env) { await cleanup(env); },
+};
+async function cleanup(env) {
+  await env.DB.prepare("DELETE FROM items WHERE expires<?").bind(Math.floor(Date.now() / 1000)).run();
+  await env.DB.prepare("DELETE FROM seen WHERE day < date('now','-400 day')").run();
+  await env.DB.prepare("DELETE FROM verseen WHERE day < date('now','-60 day')").run();
+  await env.DB.prepare("DELETE FROM hourly WHERE hour < strftime('%Y-%m-%dT%H','now','-60 day')").run();
+  await env.DB.prepare("DELETE FROM errs WHERE hour < strftime('%Y-%m-%dT%H','now','-60 day')").run();
+}
+async function handle(req, env) {
+  {
     const u = new URL(req.url), p = u.pathname.split("/").filter(Boolean);
     if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
     if (p.length === 0 || p[0] === "dashboard") return new Response(PAGE, { headers: { "content-type": "text/html;charset=utf-8" } });
@@ -78,8 +110,14 @@ export default {
       const hourly = await env.DB.prepare("SELECT hour, app, src, n FROM hourly WHERE hour >= strftime('%Y-%m-%dT%H','now','-14 day') ORDER BY hour").all();
       const daily = await env.DB.prepare("SELECT day, app, COUNT(DISTINCT who) people, COUNT(DISTINCT kin) kins FROM seen WHERE day >= date('now','-29 day') GROUP BY day, app ORDER BY day").all();
       const dailyAll = await env.DB.prepare("SELECT day, COUNT(DISTINCT who) people, COUNT(DISTINCT kin) kins FROM seen WHERE day >= date('now','-29 day') GROUP BY day ORDER BY day").all();
-      return J({ day: d.results, week: w.results, month: m.results, total: { day: await all(1), week: await all(7), month: await all(30) }, hourly: hourly.results, daily: daily.results, dailyAll: dailyAll.results });
+      const fresh = await env.DB.prepare("SELECT first day, COUNT(*) n FROM people WHERE first >= date('now','-29 day') GROUP BY first").all();
+      const napps = await env.DB.prepare("SELECT n, COUNT(*) people FROM (SELECT who, COUNT(DISTINCT app) n FROM seen WHERE day >= date('now','-29 day') GROUP BY who) GROUP BY n ORDER BY n").all();
+      const vers = await env.DB.prepare("SELECT app, ver, COUNT(DISTINCT who) people FROM verseen WHERE day >= date('now','-6 day') GROUP BY app, ver ORDER BY app, ver DESC").all();
+      const errs = await env.DB.prepare("SELECT substr(hour,1,10) day, app, code, SUM(n) n FROM errs WHERE hour >= strftime('%Y-%m-%dT%H','now','-29 day') GROUP BY day, app, code ORDER BY day").all();
+      return J({ fresh: fresh.results, napps: napps.results, vers: vers.results, errs: errs.results, day: d.results, week: w.results, month: m.results, total: { day: await all(1), week: await all(7), month: await all(30) }, hourly: hourly.results, daily: daily.results, dailyAll: dailyAll.results });
     }
+    // A decrypt failure the app noticed (another key, or damaged data): totals only, nothing about whose.
+    if (req.method === "POST" && p[0] === "v1" && p[1] === "report") { await fail(env, req.headers.get("x-app"), "decrypt"); return J({ ok: true }); }
     // Client API: /v1/<box>/<id>   (box = 64 hex chars derived from the sync key)
     if (p[0] !== "v1" || !okBox(p[1])) return J({ error: "not found" }, 404);
     const box = p[1], app = req.headers.get("x-app"), kin = req.headers.get("x-kin");
@@ -106,10 +144,5 @@ export default {
       return J({ ok: true });
     }
     return J({ error: "method" }, 405);
-  },
-  async scheduled(_e, env) {
-    await env.DB.prepare("DELETE FROM items WHERE expires<?").bind(Math.floor(Date.now() / 1000)).run();
-    await env.DB.prepare("DELETE FROM seen WHERE day < date('now','-400 day')").run();
-    await env.DB.prepare("DELETE FROM hourly WHERE hour < strftime('%Y-%m-%dT%H','now','-60 day')").run();
-  },
-};
+  }
+}

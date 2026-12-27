@@ -15,3 +15,7 @@ CREATE TABLE IF NOT EXISTS seen (
 );
 -- traffic by hour: totals only, no person or Kin. src = "user" (started by hand) or "auto" (scheduled)
 CREATE TABLE IF NOT EXISTS hourly (hour TEXT NOT NULL, app TEXT NOT NULL, src TEXT NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (hour, app, src));
+-- new vs returning, app versions, failed syncs (hashed people, totals only)
+CREATE TABLE IF NOT EXISTS people (who TEXT PRIMARY KEY, first TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS verseen (day TEXT NOT NULL, app TEXT NOT NULL, ver TEXT NOT NULL, who TEXT NOT NULL, PRIMARY KEY (day, app, ver, who));
+CREATE TABLE IF NOT EXISTS errs (hour TEXT NOT NULL, app TEXT NOT NULL, code TEXT NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (hour, app, code));
