@@ -14,10 +14,31 @@ async function count(env, req, box, app, kin) {
   await env.DB.prepare("INSERT OR IGNORE INTO seen VALUES (?,?,?,?)").bind(day(), app, who, k).run();
 }
 
+const PAGE = `<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>kin-sync</title>
+<style>body{font:16px system-ui;max-width:640px;margin:2em auto;padding:0 1em;background:#111;color:#eee}h1{font-size:1.3em}table{border-collapse:collapse;width:100%;margin:.5em 0 1.5em}td,th{border-bottom:1px solid #333;padding:.4em;text-align:right}td:first-child,th:first-child{text-align:left}.ok{color:#6c6}.bad{color:#f66}input,button{font:inherit;padding:.4em;background:#222;color:#eee;border:1px solid #555}</style>
+<h1>kin-sync</h1><p id=h>Checking server and database…</p>
+<p><input id=k type=password placeholder="admin key" size=30> <button id=b>Show counts</button></p><div id=o></div>
+<script>
+const $=i=>document.getElementById(i);
+fetch("/health").then(r=>r.json()).then(j=>{$("h").innerHTML=j.ok?'<span class=ok>Server and database are answering.</span>':'<span class=bad>Server answers but the database does not.</span>'}).catch(()=>{$("h").innerHTML='<span class=bad>No answer from the server.</span>'});
+$("k").value=localStorage.getItem("kk")||"";
+async function go(){const k=$("k").value;const r=await fetch("/admin/stats",{headers:{authorization:"Bearer "+k}});if(!r.ok){$("o").textContent="Wrong key.";return}localStorage.setItem("kk",k);const j=await r.json();
+const t=j.total,apps={};for(const p of ["day","week","month"])for(const x of j[p]){(apps[x.app]=apps[x.app]||{})[p]=x}
+let h="<p>Everyone (counted people / unique Kins)</p><table><tr><th></th><th>Today</th><th>7 days</th><th>30 days</th></tr><tr><td>All apps</td>"+["day","week","month"].map(p=>"<td>"+t[p].people+" / "+t[p].kins+"</td>").join("")+"</tr></table><p>By app</p><table><tr><th>App</th><th>Today</th><th>7 days</th><th>30 days</th></tr>";
+for(const a in apps)h+="<tr><td>"+a.replace(/[<>&]/g,"")+"</td>"+["day","week","month"].map(p=>"<td>"+(apps[a][p]?apps[a][p].people+" / "+apps[a][p].kins:"0 / 0")+"</td>").join("")+"</tr>";
+$("o").innerHTML=h+"</table><p>Only people with sync switched on are counted. Names and contents are not visible here.</p>"}
+$("b").onclick=go;
+</script>`;
+
 export default {
   async fetch(req, env) {
     const u = new URL(req.url), p = u.pathname.split("/").filter(Boolean);
     if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
+    if (p.length === 0 || p[0] === "dashboard") return new Response(PAGE, { headers: { "content-type": "text/html;charset=utf-8" } });
+    if (p[0] === "health") {
+      try { await env.DB.prepare("SELECT 1").first(); return J({ ok: true }); } catch { return J({ ok: false }, 500); }
+    }
+    if (p[0] === "robots.txt") return new Response("User-agent: *\nDisallow: /admin\nDisallow: /v1\n", { headers: { "content-type": "text/plain" } });
     // Admin dashboard data: GET /admin/stats with Authorization: Bearer ADMIN_KEY
     if (p[0] === "admin") {
       if (req.headers.get("authorization") !== "Bearer " + env.ADMIN_KEY) return J({ error: "no" }, 401);
