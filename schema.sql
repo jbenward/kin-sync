@@ -13,3 +13,5 @@ CREATE TABLE IF NOT EXISTS seen (
   day TEXT NOT NULL, app TEXT NOT NULL, who TEXT NOT NULL, kin TEXT NOT NULL,
   PRIMARY KEY (day, app, who, kin)
 );
+-- traffic by hour: totals only, no person or Kin. src = "user" (started by hand) or "auto" (scheduled)
+CREATE TABLE IF NOT EXISTS hourly (hour TEXT NOT NULL, app TEXT NOT NULL, src TEXT NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (hour, app, src));
